@@ -36,7 +36,14 @@ switches to it immediately and remembers it for future launches. Later, opening
 the app automatically applies the remembered plan. Closing the window restores
 the power plan that was active before that launch.
 
-The selected plan is saved in `%APPDATA%\PowerPlanSwitch\selected-plan.txt`.
+Enable **Keep in system tray when minimized or closed** to hide the window in the
+notification area when you minimize or close it. Right-click the tray icon to
+open the app, switch power plans, or exit completely. The selected plan remains
+active while hidden; choosing **Exit completely** restores the plan that was
+active when the app launched. Double-click the tray icon to reopen the window.
+
+The selected plan and tray preference are saved in
+`%APPDATA%\PowerPlanSwitch\selected-plan.txt`.
 Release builds use size optimization, link-time optimization, and strip symbols.
 
 To use a different icon, replace `assets\powerplan-switch.ico` and rebuild. The

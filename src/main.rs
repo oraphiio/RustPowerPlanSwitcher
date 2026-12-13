@@ -24,6 +24,18 @@ fn find_guid(text: &str) -> Option<String> {
     None
 }
 
+fn parse_settings(value: &str) -> Result<(String, bool), String> {
+    let mut lines = value.lines();
+    let guid = lines
+        .next()
+        .and_then(find_guid)
+        .ok_or_else(|| "The saved power plan setting is invalid.".to_string())?;
+    let keep_in_tray = lines
+        .next()
+        .is_some_and(|setting| setting.trim().eq_ignore_ascii_case("keep_in_tray=true"));
+    Ok((guid, keep_in_tray))
+}
+
 fn parse_plans(output: &str) -> Vec<Plan> {
     output
         .lines()
@@ -51,7 +63,7 @@ fn parse_plans(output: &str) -> Vec<Plan> {
 
 #[cfg(windows)]
 mod windows_app {
-    use super::{find_guid, parse_plans, Plan};
+    use super::{find_guid, parse_plans, parse_settings, Plan};
     use std::env;
     use std::ffi::c_void;
     use std::path::PathBuf;
@@ -59,16 +71,23 @@ mod windows_app {
     use std::ptr::{null, null_mut};
 
     use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{UpdateWindow, COLOR_WINDOW, HBRUSH};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetWindowLongPtrW, LoadCursorW, LoadIconW, MessageBoxW, PostQuitMessage, RegisterClassW,
-        SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, BN_CLICKED,
-        BS_PUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW,
-        CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MB_ICONERROR, MB_OK,
-        SW_SHOW, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_NCCREATE, WNDCLASSW, WS_CHILD,
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+        DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadCursorW, LoadIconW,
+        MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TrackPopupMenu,
+        TranslateMessage, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON,
+        CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CREATESTRUCTW, CS_HREDRAW,
+        CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MB_ICONERROR, MB_OK, MF_CHECKED,
+        MF_POPUP, MF_SEPARATOR, MF_STRING, SC_MINIMIZE, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_NONOTIFY,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+        WM_LBUTTONDBLCLK, WM_NCCREATE, WM_RBUTTONUP, WM_SYSCOMMAND, WNDCLASSW, WS_CHILD,
         WS_EX_CLIENTEDGE, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     };
 
@@ -76,6 +95,12 @@ mod windows_app {
     const COMBO_ID: usize = 1001;
     const APPLY_ID: usize = 1002;
     const STATUS_ID: usize = 1003;
+    const TRAY_CHECKBOX_ID: usize = 1004;
+    const TRAY_ID: u32 = 1;
+    const TRAY_CALLBACK: u32 = WM_APP + 1;
+    const TRAY_RESTORE_ID: usize = 2000;
+    const TRAY_EXIT_ID: usize = 2001;
+    const TRAY_PLAN_ID_START: usize = 2100;
 
     struct AppState {
         plans: Vec<Plan>,
@@ -83,10 +108,14 @@ mod windows_app {
         selected_guid: String,
         initial_apply_guid: Option<String>,
         applied_guid: Option<String>,
+        keep_in_tray: bool,
+        tray_added: bool,
         initial_status: String,
         combo: HWND,
+        tray_checkbox: HWND,
         status: HWND,
         instance: windows_sys::Win32::Foundation::HINSTANCE,
+        icon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
     }
 
     fn wide(value: &str) -> Vec<u16> {
@@ -151,26 +180,32 @@ mod windows_app {
             .join("selected-plan.txt"))
     }
 
-    fn load_selection() -> Result<Option<String>, String> {
+    fn load_settings() -> Result<(Option<String>, bool), String> {
         let path = settings_file()?;
         match std::fs::read_to_string(path) {
-            Ok(value) => find_guid(value.trim())
-                .map(Some)
-                .ok_or_else(|| "The saved power plan setting is invalid.".to_string()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Ok(value) => {
+                parse_settings(&value).map(|(guid, keep_in_tray)| (Some(guid), keep_in_tray))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((None, false)),
             Err(error) => Err(format!("Could not read saved power plan: {error}")),
         }
     }
 
-    fn save_selection(guid: &str) -> Result<(), String> {
+    fn save_settings(guid: &str, keep_in_tray: bool) -> Result<(), String> {
         let path = settings_file()?;
         let parent = path
             .parent()
             .ok_or_else(|| "Could not locate the settings folder.".to_string())?;
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create settings folder: {error}"))?;
-        std::fs::write(path, guid)
-            .map_err(|error| format!("Could not save selected power plan: {error}"))
+        std::fs::write(
+            path,
+            format!(
+                "{guid}\nkeep_in_tray={}\n",
+                if keep_in_tray { "true" } else { "false" }
+            ),
+        )
+        .map_err(|error| format!("Could not save selected power plan: {error}"))
     }
 
     unsafe fn show_message(text: &str) {
@@ -189,6 +224,146 @@ mod windows_app {
             let text = wide(text);
             SetWindowTextW(state.status, text.as_ptr());
         }
+    }
+
+    unsafe fn add_tray_icon(state: &mut AppState, window: HWND) -> Result<(), String> {
+        if state.tray_added {
+            return Ok(());
+        }
+
+        let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = window;
+        data.uID = TRAY_ID;
+        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        data.uCallbackMessage = TRAY_CALLBACK;
+        data.hIcon = state.icon;
+        let tip = wide("Power Plan Switch");
+        let length = tip.len().min(data.szTip.len());
+        data.szTip[..length].copy_from_slice(&tip[..length]);
+
+        if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
+            return Err("Windows could not add the system tray icon.".to_string());
+        }
+        state.tray_added = true;
+        Ok(())
+    }
+
+    unsafe fn remove_tray_icon(state: &mut AppState, window: HWND) {
+        if state.tray_added {
+            let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+            data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            data.hWnd = window;
+            data.uID = TRAY_ID;
+            Shell_NotifyIconW(NIM_DELETE, &data);
+            state.tray_added = false;
+        }
+    }
+
+    unsafe fn restore_window(state: &mut AppState, window: HWND) {
+        remove_tray_icon(state, window);
+        ShowWindow(window, SW_RESTORE);
+        SetForegroundWindow(window);
+    }
+
+    unsafe fn apply_selected_plan(state: &mut AppState, plan: &Plan) {
+        match set_active_plan(&plan.guid) {
+            Ok(()) => {
+                state.selected_guid = plan.guid.clone();
+                state.applied_guid = if plan.guid == state.startup_plan {
+                    None
+                } else {
+                    Some(plan.guid.clone())
+                };
+                if !state.combo.is_null() {
+                    if let Some(index) = state.plans.iter().position(|item| item.guid == plan.guid)
+                    {
+                        SendMessageW(state.combo, CB_SETCURSEL, index, 0);
+                    }
+                }
+
+                let status = match save_settings(&state.selected_guid, state.keep_in_tray) {
+                    Ok(()) => format!(
+                        "Using {}. Close this window to restore the previous plan.",
+                        plan.name
+                    ),
+                    Err(error) => {
+                        format!("Using {}, but could not save settings: {error}", plan.name)
+                    }
+                };
+                set_status(state, &status);
+            }
+            Err(error) => set_status(state, &format!("Could not apply plan: {error}")),
+        }
+    }
+
+    unsafe fn show_tray_menu(state: &AppState, window: HWND) {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            show_message("Could not create the system tray menu.");
+            return;
+        }
+        let plans_menu = CreatePopupMenu();
+        if plans_menu.is_null() {
+            DestroyMenu(menu);
+            show_message("Could not create the power plan menu.");
+            return;
+        }
+
+        let restore = wide("Open Power Plan Switch");
+        let change_plan = wide("Power plan");
+        let exit = wide("Exit completely");
+        AppendMenuW(menu, MF_STRING, TRAY_RESTORE_ID, restore.as_ptr());
+        for (index, plan) in state.plans.iter().enumerate() {
+            let label = wide(&plan.name);
+            let flags = MF_STRING
+                | if plan.guid == state.selected_guid {
+                    MF_CHECKED
+                } else {
+                    0
+                };
+            AppendMenuW(
+                plans_menu,
+                flags,
+                TRAY_PLAN_ID_START + index,
+                label.as_ptr(),
+            );
+        }
+        AppendMenuW(menu, MF_POPUP, plans_menu as usize, change_plan.as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, TRAY_EXIT_ID, exit.as_ptr());
+
+        let mut point: POINT = std::mem::zeroed();
+        GetCursorPos(&mut point);
+        SetForegroundWindow(window);
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            point.x,
+            point.y,
+            0,
+            window,
+            null(),
+        ) as usize;
+        DestroyMenu(menu);
+
+        let state_ptr = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut AppState;
+        if command == TRAY_RESTORE_ID {
+            if !state_ptr.is_null() {
+                restore_window(&mut *state_ptr, window);
+            }
+        } else if command == TRAY_EXIT_ID {
+            DestroyWindow(window);
+        } else if command >= TRAY_PLAN_ID_START
+            && command - TRAY_PLAN_ID_START < state.plans.len()
+            && !state_ptr.is_null()
+        {
+            let index = command - TRAY_PLAN_ID_START;
+            let state = &mut *state_ptr;
+            let plan = state.plans[index].clone();
+            apply_selected_plan(state, &plan);
+        }
+        PostMessageW(window, 0, 0, 0);
     }
 
     unsafe fn create_control(
@@ -282,6 +457,19 @@ mod windows_app {
                     APPLY_ID,
                     0,
                 );
+                state.tray_checkbox = create_control(
+                    window,
+                    state.instance,
+                    "BUTTON",
+                    "Keep in system tray when minimized or closed",
+                    child | BS_AUTOCHECKBOX as u32,
+                    20,
+                    122,
+                    390,
+                    24,
+                    TRAY_CHECKBOX_ID,
+                    0,
+                );
                 state.status = create_control(
                     window,
                     state.instance,
@@ -289,7 +477,7 @@ mod windows_app {
                     "",
                     WS_CHILD | WS_VISIBLE,
                     20,
-                    125,
+                    153,
                     390,
                     42,
                     STATUS_ID,
@@ -298,10 +486,17 @@ mod windows_app {
                 if label.is_null()
                     || state.combo.is_null()
                     || apply.is_null()
+                    || state.tray_checkbox.is_null()
                     || state.status.is_null()
                 {
                     return -1;
                 }
+                SendMessageW(
+                    state.tray_checkbox,
+                    BM_SETCHECK,
+                    if state.keep_in_tray { 1 } else { 0 },
+                    0,
+                );
 
                 for plan in &state.plans {
                     let name = wide(&plan.name);
@@ -352,35 +547,84 @@ mod windows_app {
                         return 0;
                     };
 
-                    match set_active_plan(&plan.guid) {
+                    apply_selected_plan(state, &plan);
+                    return 0;
+                }
+                if command_id == TRAY_CHECKBOX_ID && notification == BN_CLICKED as usize {
+                    let enabled = SendMessageW(state.tray_checkbox, BM_GETCHECK, 0, 0) == 1;
+                    match save_settings(&state.selected_guid, enabled) {
                         Ok(()) => {
-                            state.applied_guid = if plan.guid == state.startup_plan {
-                                None
-                            } else {
-                                Some(plan.guid.clone())
-                            };
-                            let save_result = save_selection(&plan.guid);
-                            let status = match save_result {
-                                Ok(()) => format!(
-                                    "Using {}. Close this window to restore the previous plan.",
-                                    plan.name
-                                ),
-                                Err(error) => format!(
-                                    "Using {}, but could not remember it: {error}",
-                                    plan.name
-                                ),
-                            };
-                            set_status(state, &status);
+                            state.keep_in_tray = enabled;
+                            set_status(
+                                state,
+                                if enabled {
+                                    "Closing or minimizing will keep the app running in the tray."
+                                } else {
+                                    "Closing the window exits and restores the previous plan."
+                                },
+                            );
                         }
-                        Err(error) => set_status(state, &format!("Could not apply plan: {error}")),
+                        Err(error) => {
+                            SendMessageW(
+                                state.tray_checkbox,
+                                BM_SETCHECK,
+                                if state.keep_in_tray { 1 } else { 0 },
+                                0,
+                            );
+                            show_message(&format!("Could not save tray setting: {error}"));
+                        }
                     }
                     return 0;
                 }
                 DefWindowProcW(window, message, wparam, lparam)
             }
+            WM_CLOSE => {
+                if !state_ptr.is_null() {
+                    let state = &mut *state_ptr;
+                    if state.keep_in_tray {
+                        match add_tray_icon(state, window) {
+                            Ok(()) => {
+                                ShowWindow(window, SW_HIDE);
+                                return 0;
+                            }
+                            Err(error) => show_message(&error),
+                        }
+                    }
+                }
+                DestroyWindow(window);
+                0
+            }
+            WM_SYSCOMMAND if (wparam as u32 & 0xfff0) == SC_MINIMIZE => {
+                if !state_ptr.is_null() {
+                    let state = &mut *state_ptr;
+                    if state.keep_in_tray {
+                        match add_tray_icon(state, window) {
+                            Ok(()) => {
+                                ShowWindow(window, SW_HIDE);
+                                return 0;
+                            }
+                            Err(error) => show_message(&error),
+                        }
+                    }
+                }
+                DefWindowProcW(window, message, wparam, lparam)
+            }
+            TRAY_CALLBACK if wparam == TRAY_ID as usize => {
+                if lparam as u32 == WM_LBUTTONDBLCLK {
+                    if !state_ptr.is_null() {
+                        restore_window(&mut *state_ptr, window);
+                    }
+                } else if lparam as u32 == WM_RBUTTONUP {
+                    if !state_ptr.is_null() {
+                        show_tray_menu(&*state_ptr, window);
+                    }
+                }
+                0
+            }
             WM_DESTROY => {
                 if !state_ptr.is_null() {
                     let state = &mut *state_ptr;
+                    remove_tray_icon(state, window);
                     if state.applied_guid.is_some() {
                         if let Err(error) = set_active_plan(&state.startup_plan) {
                             show_message(&format!(
@@ -403,11 +647,11 @@ mod windows_app {
             "Choose a plan and click Apply. Your choice will be used next time the app opens."
                 .to_string();
 
-        let saved_selection = match load_selection() {
-            Ok(selection) => selection,
+        let (saved_selection, keep_in_tray) = match load_settings() {
+            Ok(settings) => settings,
             Err(error) => {
                 initial_status = format!("Could not load saved selection: {error}");
-                None
+                (None, false)
             }
         };
         let saved_plan = saved_selection
@@ -439,24 +683,27 @@ mod windows_app {
             return Err("Could not get the application instance.".to_string());
         }
 
-        let mut state = Box::new(AppState {
-            plans,
-            startup_plan,
-            selected_guid,
-            initial_apply_guid,
-            applied_guid: None,
-            initial_status: std::mem::take(&mut initial_status),
-            combo: null_mut(),
-            status: null_mut(),
-            instance,
-        });
-
         let class_name = wide("PowerPlanSwitchWindow");
         let window_title = wide("Power Plan Switch");
         let icon = unsafe { LoadIconW(instance, 1 as *const u16) };
         if icon.is_null() {
             return Err("Could not load the application icon resource.".to_string());
         }
+        let mut state = Box::new(AppState {
+            plans,
+            startup_plan,
+            selected_guid,
+            initial_apply_guid,
+            applied_guid: None,
+            keep_in_tray,
+            tray_added: false,
+            initial_status: std::mem::take(&mut initial_status),
+            combo: null_mut(),
+            tray_checkbox: null_mut(),
+            status: null_mut(),
+            instance,
+            icon,
+        });
         let window_class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(window_proc),
@@ -482,7 +729,7 @@ mod windows_app {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 450,
-                220,
+                265,
                 null_mut(),
                 null_mut(),
                 instance,
@@ -545,7 +792,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_guid, parse_plans};
+    use super::{find_guid, parse_plans, parse_settings};
 
     #[test]
     fn finds_power_plan_guid() {
@@ -565,5 +812,15 @@ mod tests {
         assert_eq!(plans[0].name, "Balanced");
         assert_eq!(plans[1].guid, "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
         assert_eq!(plans[1].name, "High performance");
+    }
+
+    #[test]
+    fn reads_tray_preference_and_accepts_legacy_plan_setting() {
+        let guid = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        assert_eq!(
+            parse_settings(&format!("{guid}\nkeep_in_tray=true\n")).unwrap(),
+            (guid.to_string(), true)
+        );
+        assert_eq!(parse_settings(guid).unwrap(), (guid.to_string(), false));
     }
 }
