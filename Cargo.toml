@@ -1,7 +1,11 @@
 [package]
-name = "powerplan-switch"
-version = "0.2.0"
+name = "rust-power-switch"
+version = "0.3.0"
 edition = "2021"
+
+[[bin]]
+name = "RustPowerSwitch"
+path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

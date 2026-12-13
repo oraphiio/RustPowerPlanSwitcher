@@ -1,4 +1,4 @@
-# Power Plan Switch
+# RustPowerSwitch
 
 A lightweight Windows GUI that applies a selected power plan while the app is
 open, then restores the plan that was active when it launched after you close
@@ -13,7 +13,7 @@ cargo build --release
 ```
 
 Install Rust for the MSVC Windows target and the Visual Studio C++ build tools
-(including a Windows SDK). The executable is `target\release\powerplan-switch.exe`.
+(including a Windows SDK). The executable is `target\release\RustPowerSwitch.exe`.
 
 ### From Linux x86_64
 
@@ -25,7 +25,7 @@ CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
   cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-The executable is `target/x86_64-pc-windows-gnu/release/powerplan-switch.exe`.
+The executable is `target/x86_64-pc-windows-gnu/release/RustPowerSwitch.exe`.
 
 The `.ico` is embedded into the executable and also appears in the app window.
 
@@ -43,8 +43,9 @@ active while hidden; choosing **Exit completely** restores the plan that was
 active when the app launched. Double-click the tray icon to reopen the window.
 
 The selected plan and tray preference are saved in
-`%APPDATA%\PowerPlanSwitch\selected-plan.txt`.
+`%APPDATA%\RustPowerSwitch\settings.txt`.
+Previous settings in `%APPDATA%\PowerPlanSwitch` are not migrated.
 Release builds use size optimization, link-time optimization, and strip symbols.
 
-To use a different icon, replace `assets\powerplan-switch.ico` and rebuild. The
-matching SVG source is `assets\powerplan-switch.svg`.
+To use a different icon, replace `assets\rust-power-switch.ico` and rebuild. The
+matching SVG source is `assets\rust-power-switch.svg`.

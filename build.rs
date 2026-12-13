@@ -1,5 +1,5 @@
 fn main() {
-    println!("cargo:rerun-if-changed=assets/powerplan-switch.ico");
+    println!("cargo:rerun-if-changed=assets/rust-power-switch.ico");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let target = std::env::var("TARGET").unwrap_or_default();
@@ -12,9 +12,9 @@ fn main() {
         }
         resources
             .set_output_directory(&output_dir)
-            .set_icon("assets/powerplan-switch.ico")
-            .set("FileDescription", "Power Plan Switch")
-            .set("ProductName", "Power Plan Switch");
+            .set_icon("assets/rust-power-switch.ico")
+            .set("FileDescription", "RustPowerSwitch")
+            .set("ProductName", "RustPowerSwitch");
         resources
             .compile()
             .expect("failed to embed the Windows application icon");

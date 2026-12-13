@@ -176,8 +176,8 @@ mod windows_app {
         let app_data = env::var_os("APPDATA")
             .ok_or_else(|| "The Windows APPDATA folder is not available.".to_string())?;
         Ok(PathBuf::from(app_data)
-            .join("PowerPlanSwitch")
-            .join("selected-plan.txt"))
+            .join("RustPowerSwitch")
+            .join("settings.txt"))
     }
 
     fn load_settings() -> Result<(Option<String>, bool), String> {
@@ -210,7 +210,7 @@ mod windows_app {
 
     unsafe fn show_message(text: &str) {
         let text = wide(text);
-        let title = wide("Power Plan Switch");
+        let title = wide("RustPowerSwitch");
         MessageBoxW(
             null_mut(),
             text.as_ptr(),
@@ -238,7 +238,7 @@ mod windows_app {
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         data.uCallbackMessage = TRAY_CALLBACK;
         data.hIcon = state.icon;
-        let tip = wide("Power Plan Switch");
+        let tip = wide("RustPowerSwitch");
         let length = tip.len().min(data.szTip.len());
         data.szTip[..length].copy_from_slice(&tip[..length]);
 
@@ -310,7 +310,7 @@ mod windows_app {
             return;
         }
 
-        let restore = wide("Open Power Plan Switch");
+        let restore = wide("Open RustPowerSwitch");
         let change_plan = wide("Power plan");
         let exit = wide("Exit completely");
         AppendMenuW(menu, MF_STRING, TRAY_RESTORE_ID, restore.as_ptr());
@@ -683,8 +683,8 @@ mod windows_app {
             return Err("Could not get the application instance.".to_string());
         }
 
-        let class_name = wide("PowerPlanSwitchWindow");
-        let window_title = wide("Power Plan Switch");
+        let class_name = wide("RustPowerSwitchWindow");
+        let window_title = wide("RustPowerSwitch");
         let icon = unsafe { LoadIconW(instance, 1 as *const u16) };
         if icon.is_null() {
             return Err("Could not load the application icon resource.".to_string());
@@ -787,7 +787,7 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Power Plan Switch is a Windows-only application.");
+    eprintln!("RustPowerSwitch is a Windows-only application.");
 }
 
 #[cfg(test)]
