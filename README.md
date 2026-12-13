@@ -1,0 +1,43 @@
+# Power Plan Switch
+
+A lightweight Windows GUI that applies a selected power plan while the app is
+open, then restores the plan that was active when it launched after you close
+it. It uses native Windows controls and does not run a background watcher.
+
+## Build
+
+### On Windows
+
+```powershell
+cargo build --release
+```
+
+Install Rust for the MSVC Windows target and the Visual Studio C++ build tools
+(including a Windows SDK). The executable is `target\release\powerplan-switch.exe`.
+
+### From Linux x86_64
+
+Install Rust, the `x86_64-pc-windows-gnu` Rust target, and MinGW-w64. Then run:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+  cargo build --release --target x86_64-pc-windows-gnu
+```
+
+The executable is `target/x86_64-pc-windows-gnu/release/powerplan-switch.exe`.
+
+The `.ico` is embedded into the executable and also appears in the app window.
+
+## Use
+
+On the first launch, choose a plan and click **Apply and remember**. The app
+switches to it immediately and remembers it for future launches. Later, opening
+the app automatically applies the remembered plan. Closing the window restores
+the power plan that was active before that launch.
+
+The selected plan is saved in `%APPDATA%\PowerPlanSwitch\selected-plan.txt`.
+Release builds use size optimization, link-time optimization, and strip symbols.
+
+To use a different icon, replace `assets\powerplan-switch.ico` and rebuild. The
+matching SVG source is `assets\powerplan-switch.svg`.
